@@ -34,54 +34,7 @@ jobs:
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Ambil AOSP testkey (publik)
-        run: |
-          set -uo pipefail
-          mkdir -p keys
-          cd keys
-
-          # $1 = base URL, $2 = raw | b64 (googlesource mengirim base64 lewat ?format=TEXT)
-          fetch() {
-            local base="$1" mode="$2" f
-            for f in testkey.pk8 testkey.x509.pem; do
-              if [ "$mode" = b64 ]; then
-                curl -fsSL "$base/$f?format=TEXT" | base64 -d > "$f" || return 1
-              else
-                curl -fsSL "$base/$f" -o "$f" || return 1
-              fi
-            done
-            # validasi: pk8 harus PKCS#8 DER valid, x509 harus sertifikat valid
-            openssl pkcs8 -inform DER -nocrypt -in testkey.pk8 -noout 2>/dev/null || return 1
-            openssl x509 -in testkey.x509.pem -noout 2>/dev/null || return 1
-          }
-
-          SOURCES=(
-            "raw https://raw.githubusercontent.com/aosp-mirror/platform_build/master/target/product/security"
-            "raw https://raw.githubusercontent.com/aosp-mirror/platform_build/main/target/product/security"
-            "b64 https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security"
-            "b64 https://android.googlesource.com/platform/build/make/+/refs/heads/main/target/product/security"
-            "b64 https://android.googlesource.com/platform/build/+/refs/heads/master/target/product/security"
-            "raw https://raw.githubusercontent.com/LineageOS/android_build/lineage-21.0/target/product/security"
-            "raw https://raw.githubusercontent.com/LineageOS/android_build/lineage-20.0/target/product/security"
-            "raw https://raw.githubusercontent.com/LineageOS/android_build/lineage-18.1/target/product/security"
-          )
-
-          OK=0
-          for s in "${SOURCES[@]}"; do
-            mode="${s%% *}"; url="${s#* }"
-            echo "Coba: $url"
-            if fetch "$url" "$mode"; then
-              echo "OK  : $url"
-              OK=1
-              break
-            fi
-            rm -f testkey.pk8 testkey.x509.pem
-          done
-
-          if [ "$OK" != 1 ]; then
-            echo "::error::Gagal ambil AOSP testkey dari semua sumber"
-            exit 1
-          fi
-          openssl x509 -in testkey.x509.pem -noout -subject -fingerprint -sha256
+        run: bash scripts/fetch-testkey.sh keys
 
       - name: zipalign + sign (apksigner)
         run: |
