@@ -1,10 +1,22 @@
 package com.darulkirom.jadwalbola
 
+import android.Manifest
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -40,9 +52,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -65,14 +80,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -80,6 +97,7 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 private val LiveRed = Color(0xFFE53935)
+private val StarGold = Color(0xFFFFB300)
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF1B8A3B),
@@ -110,13 +128,31 @@ private val DarkColors = darkColorScheme(
 )
 
 class MainActivity : ComponentActivity() {
+    private val vm: MainViewModel by viewModels()
+
+    private val dlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            vm.onDownloadComplete(intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L))
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Header hijau gelap -> ikon status bar selalu terang
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        ContextCompat.registerReceiver(
+            this, dlReceiver,
+            IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         setContent {
-            BolaTheme { App() }
+            BolaTheme { App(vm) }
         }
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(dlReceiver)
+        super.onDestroy()
     }
 }
 
@@ -128,11 +164,49 @@ fun BolaTheme(content: @Composable () -> Unit) {
     )
 }
 
+private class Actions(
+    val favorites: Set<String>,
+    val reminders: Set<String>,
+    val onStar: (String) -> Unit,
+    val onBell: (Match) -> Unit,
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun App(vm: MainViewModel = viewModel()) {
+fun App(vm: MainViewModel) {
     val s by vm.state.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
+
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun askNotif() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    val actions = Actions(
+        favorites = s.favorites,
+        reminders = s.reminders,
+        onStar = { team ->
+            if (team !in s.favorites) {
+                askNotif()
+                Toast.makeText(ctx, "$team ditambahkan ke favorit. Laganya diingatkan otomatis.", Toast.LENGTH_SHORT).show()
+            }
+            vm.toggleFavorite(team)
+        },
+        onBell = { m ->
+            val on = m.id.toString() !in s.reminders
+            if (on) askNotif()
+            vm.toggleReminder(m)
+            Toast.makeText(
+                ctx,
+                if (on) "Pengingat dipasang, 30 menit sebelum kickoff" else "Pengingat dimatikan",
+                Toast.LENGTH_SHORT,
+            ).show()
+        },
+    )
 
     val visible = remember(s.matches, s.league, s.query) {
         val q = s.query.trim()
@@ -143,7 +217,11 @@ fun App(vm: MainViewModel = viewModel()) {
         }
     }
     val leagues = remember(s.matches) { s.matches.map { it.league to it.leagueName }.distinct() }
-    val groups = remember(visible) { visible.groupBy { it.league }.values.toList() }
+    val split = remember(visible, s.favorites) {
+        visible.partition { it.home in s.favorites || it.away in s.favorites }
+    }
+    val favMatches = split.first
+    val groups = remember(split) { split.second.groupBy { it.league }.values.toList() }
     val liveCount = remember(s.matches) { s.matches.count { it.isLive } }
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -162,6 +240,18 @@ fun App(vm: MainViewModel = viewModel()) {
                     onRefresh = { vm.refresh() },
                     onSelect = { vm.setDate(it) },
                 )
+            }
+
+            val upd = s.update
+            if (upd != null) {
+                item {
+                    UpdateBanner(
+                        info = upd,
+                        updating = s.updating,
+                        onClick = { vm.startUpdate() },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                }
             }
 
             item {
@@ -209,19 +299,74 @@ fun App(vm: MainViewModel = viewModel()) {
                 s.loading && s.matches.isEmpty() -> items(3) {
                     SkeletonCard(Modifier.padding(horizontal = 12.dp))
                 }
-                groups.isEmpty() -> item {
+                groups.isEmpty() && favMatches.isEmpty() -> item {
                     StateMessage(
                         emoji = "\u26BD",
                         title = "Tidak ada pertandingan",
                         sub = "Coba pilih tanggal lain atau ubah pencarian.",
                     )
                 }
-                else -> groups.forEach { g ->
-                    item(key = g.first().league) {
-                        LeagueCard(g, Modifier.animateItemPlacement().padding(horizontal = 12.dp))
+                else -> {
+                    if (favMatches.isNotEmpty()) {
+                        item(key = "fav") {
+                            MatchesCard(
+                                favMatches, actions,
+                                Modifier.animateItemPlacement().padding(horizontal = 12.dp),
+                            ) { FavHeader(favMatches.size) }
+                        }
+                    }
+                    groups.forEach { g ->
+                        item(key = g.first().league) {
+                            MatchesCard(
+                                g, actions,
+                                Modifier.animateItemPlacement().padding(horizontal = 12.dp),
+                            ) { LeagueHeader(g.first(), g.size) }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Update banner
+
+@Composable
+private fun UpdateBanner(
+    info: UpdateInfo,
+    updating: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.primary),
+    ) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Update tersedia \u2022 v${info.name}",
+                    color = cs.onPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "%.1f MB \u2022 dari GitHub Releases".format(info.size / 1_048_576.0),
+                    color = cs.onPrimary.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                )
+            }
+            Button(
+                onClick = onClick,
+                enabled = !updating,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color(0xFF0E6B2C),
+                    disabledContainerColor = Color.White.copy(alpha = 0.6f),
+                    disabledContentColor = Color(0xFF0E6B2C).copy(alpha = 0.7f),
+                ),
+            ) { Text(if (updating) "Mengunduh\u2026" else "Perbarui") }
         }
     }
 }
@@ -379,10 +524,15 @@ private fun LeagueChip(label: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
-// ---------------------------------------------------------------- Liga & pertandingan
+// ---------------------------------------------------------------- Kartu & baris pertandingan
 
 @Composable
-private fun LeagueCard(g: List<Match>, modifier: Modifier = Modifier) {
+private fun MatchesCard(
+    matches: List<Match>,
+    a: Actions,
+    modifier: Modifier = Modifier,
+    header: @Composable () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -391,15 +541,37 @@ private fun LeagueCard(g: List<Match>, modifier: Modifier = Modifier) {
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column {
-            LeagueHeader(g.first(), g.size)
-            g.forEachIndexed { i, m ->
+            header()
+            matches.forEach { m ->
                 HorizontalDivider(
                     Modifier.padding(horizontal = 14.dp),
                     color = cs.outlineVariant.copy(alpha = 0.6f),
                 )
-                MatchRow(m)
+                MatchRow(m, a)
             }
         }
+    }
+}
+
+@Composable
+private fun FavHeader(count: Int) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(StarGold.copy(alpha = 0.18f))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.Star, contentDescription = null, tint = StarGold, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            "Tim favorit",
+            modifier = Modifier.weight(1f),
+            fontWeight = FontWeight.Bold,
+            color = cs.onSurface,
+        )
+        Text("$count laga", fontSize = 12.sp, color = cs.onSurfaceVariant)
     }
 }
 
@@ -430,7 +602,7 @@ private fun LeagueHeader(m: Match, count: Int) {
 }
 
 @Composable
-private fun MatchRow(m: Match) {
+private fun MatchRow(m: Match, a: Actions) {
     val cs = MaterialTheme.colorScheme
     val zone = remember { ZoneId.systemDefault() }
     val fmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
@@ -440,6 +612,8 @@ private fun MatchRow(m: Match) {
     val aws = m.awayScore ?: 0
     val homeLost = finished && hs < aws
     val awayLost = finished && aws < hs
+    val canRemind = m.status == "scheduled" && m.kickoff.isAfter(Instant.now())
+    val reminded = m.id.toString() in a.reminders
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -466,14 +640,31 @@ private fun MatchRow(m: Match) {
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TeamLine(m.homeLogo, m.home, dim = homeLost)
-                TeamLine(m.awayLogo, m.away, dim = awayLost)
+                TeamLine(m.homeLogo, m.home, homeLost, m.home in a.favorites) { a.onStar(m.home) }
+                TeamLine(m.awayLogo, m.away, awayLost, m.away in a.favorites) { a.onStar(m.away) }
             }
             if (showScore) {
                 Spacer(Modifier.width(10.dp))
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ScoreText(m.homeScore, m.isLive, homeLost)
                     ScoreText(m.awayScore, m.isLive, awayLost)
+                }
+            } else if (canRemind) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (reminded) cs.primaryContainer else Color.Transparent)
+                        .clickable { a.onBell(m) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Default.Notifications,
+                        contentDescription = if (reminded) "Matikan pengingat" else "Ingatkan saya",
+                        tint = if (reminded) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
         }
@@ -509,7 +700,7 @@ private fun StatusTag(text: String) {
 }
 
 @Composable
-private fun TeamLine(logo: String?, name: String, dim: Boolean) {
+private fun TeamLine(logo: String?, name: String, dim: Boolean, fav: Boolean, onStar: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
@@ -521,12 +712,24 @@ private fun TeamLine(logo: String?, name: String, dim: Boolean) {
         Spacer(Modifier.width(10.dp))
         Text(
             name,
+            modifier = Modifier.weight(1f, fill = false),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontSize = 15.sp,
             fontWeight = if (dim) FontWeight.Normal else FontWeight.SemiBold,
             color = if (dim) cs.onSurfaceVariant else cs.onSurface,
         )
+        Box(
+            Modifier.size(28.dp).clip(CircleShape).clickable(onClick = onStar),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Default.Star,
+                contentDescription = if (fav) "Hapus dari favorit" else "Jadikan favorit",
+                tint = if (fav) StarGold else cs.outlineVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 

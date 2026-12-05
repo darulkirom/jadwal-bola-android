@@ -3,8 +3,6 @@ package com.darulkirom.jadwalbola
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -38,21 +36,6 @@ private fun JSONObject.int(key: String): Int? =
 object BolaApi {
     private val base = BuildConfig.API_BASE.trimEnd('/')
 
-    private fun httpGet(url: String): String {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 20_000
-            conn.setRequestProperty("Accept", "application/json")
-            conn.setRequestProperty("User-Agent", "JadwalBola-Android")
-            val code = conn.responseCode
-            if (code !in 200..299) error("Server error ($code)")
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
     /**
      * Ambil pertandingan untuk satu tanggal LOKAL perangkat.
      * API memfilter per tanggal UTC (tz=0), jadi minta H-1..H+1 lalu saring di sini
@@ -61,7 +44,7 @@ object BolaApi {
     suspend fun matches(date: LocalDate): List<Match> = withContext(Dispatchers.IO) {
         val zone = ZoneId.systemDefault()
         val url = "$base/matches?from=${date.minusDays(1)}&to=${date.plusDays(1)}&tz=0&limit=500"
-        val arr = JSONObject(httpGet(url)).getJSONArray("data")
+        val arr = JSONObject(Http.get(url)).getJSONArray("data")
         val out = ArrayList<Match>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
