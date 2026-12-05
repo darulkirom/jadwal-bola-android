@@ -28,9 +28,10 @@ try_source() {
   [ "$mode" = b64 ] && q="?format=TEXT"
   get "$base/testkey.pk8$q" "$mode" testkey.pk8 || return 1
   get "$base/testkey.x509.pem$q" "$mode" testkey.x509.pem || return 1
-  err="$(openssl pkcs8 -inform DER -nocrypt -in testkey.pk8 -noout 2>&1)" \
+  # validasi: pk8 = PKCS#8 DER tanpa enkripsi, x509 = sertifikat PEM
+  err="$(openssl pkcs8 -inform DER -nocrypt -in testkey.pk8 -out "$tmp/key.pem" 2>&1)" \
     || { echo "::warning::testkey.pk8 tidak valid ($(echo "$err" | head -1)) <- $base"; return 1; }
-  err="$(openssl x509 -in testkey.x509.pem -noout 2>&1)" \
+  err="$(openssl x509 -in testkey.x509.pem -noout -subject 2>&1)" \
     || { echo "::warning::testkey.x509.pem tidak valid ($(echo "$err" | head -1)) <- $base"; return 1; }
 }
 
@@ -39,14 +40,9 @@ SOURCES=(
   "raw https://raw.githubusercontent.com/aosp-mirror/platform_build/master/$P"
   "raw https://raw.githubusercontent.com/aosp-mirror/platform_build/main/$P"
   "raw https://raw.githubusercontent.com/aosp-mirror/platform_build/android-14.0.0_r1/$P"
-  "raw https://raw.githubusercontent.com/aosp-mirror/platform_build/android-13.0.0_r1/$P"
   "b64 https://android.googlesource.com/platform/build/+/refs/heads/main/$P"
   "b64 https://android.googlesource.com/platform/build/+/refs/heads/master/$P"
-  "b64 https://android.googlesource.com/platform/build/+/refs/tags/android-14.0.0_r1/$P"
-  "b64 https://android.googlesource.com/platform/build/make/+/refs/heads/main/$P"
   "raw https://raw.githubusercontent.com/LineageOS/android_build/lineage-21.0/$P"
-  "raw https://raw.githubusercontent.com/LineageOS/android_build/lineage-20.0/$P"
-  "raw https://raw.githubusercontent.com/LineageOS/android_build/lineage-18.1/$P"
 )
 
 for s in "${SOURCES[@]}"; do
