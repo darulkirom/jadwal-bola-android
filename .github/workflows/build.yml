@@ -1,0 +1,82 @@
+name: Build & Sign APK (AOSP testkey)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VERSION_CODE: ${{ github.run_number }}
+  VERSION_NAME: 1.0.${{ github.run_number }}
+  # Opsional: set repo variable API_BASE kalau mau ganti endpoint tanpa ubah kode
+  API_BASE: ${{ vars.API_BASE }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build release (unsigned)
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Ambil AOSP testkey (publik)
+        run: |
+          set -e
+          mkdir -p keys
+          cd keys
+          RAW=https://raw.githubusercontent.com/aosp-mirror/platform_build/master/target/product/security
+          if ! curl -fsSL "$RAW/testkey.pk8" -o testkey.pk8 || ! curl -fsSL "$RAW/testkey.x509.pem" -o testkey.x509.pem; then
+            echo "Mirror GitHub gagal, fallback ke android.googlesource.com"
+            G=https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security
+            curl -fsSL "$G/testkey.pk8?format=TEXT" | base64 -d > testkey.pk8
+            curl -fsSL "$G/testkey.x509.pem?format=TEXT" | base64 -d > testkey.x509.pem
+          fi
+          openssl pkcs8 -inform DER -nocrypt -in testkey.pk8 -noout
+          openssl x509 -in testkey.x509.pem -noout -subject -fingerprint -sha256
+
+      - name: zipalign + sign (apksigner)
+        run: |
+          set -e
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          IN=app/build/outputs/apk/release/app-release-unsigned.apk
+          OUT="JadwalBola-${VERSION_NAME}.apk"
+          "$BT/zipalign" -p -f 4 "$IN" aligned.apk
+          "$BT/apksigner" sign \
+            --key keys/testkey.pk8 \
+            --cert keys/testkey.x509.pem \
+            --out "$OUT" aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs "$OUT"
+          echo "APK_FILE=$OUT" >> "$GITHUB_ENV"
+          rm -rf keys aligned.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JadwalBola-signed
+          path: ${{ env.APK_FILE }}
+
+      - name: Publish ke GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
+          name: Jadwal Bola ${{ env.VERSION_NAME }}
+          prerelease: ${{ github.ref_type != 'tag' }}
+          body: |
+            APK ditandatangani dengan **AOSP testkey** (kunci publik, hanya untuk sideload/testing).
+            API: ${{ vars.API_BASE || 'https://bola.catatan.dpdns.org' }}
+          files: ${{ env.APK_FILE }}
