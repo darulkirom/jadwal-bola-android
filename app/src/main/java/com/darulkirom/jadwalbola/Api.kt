@@ -20,12 +20,28 @@ data class Match(
     val awayLogo: String?,
     val kickoff: Instant,
     val status: String,
+    val minute: String?,
     val homeScore: Int?,
     val awayScore: Int?,
     val channels: List<TvChannel>,
 ) {
     val isLive: Boolean get() = status == "live"
 }
+
+data class StandingRow(
+    val rank: Int,
+    val team: String,
+    val logo: String?,
+    val played: Int,
+    val won: Int,
+    val draw: Int,
+    val lost: Int,
+    val gd: Int,
+    val points: Int,
+    val note: String?,
+)
+
+data class StandingGroup(val name: String?, val rows: List<StandingRow>)
 
 private fun JSONObject.str(key: String): String? =
     if (!has(key) || isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
@@ -72,11 +88,43 @@ object BolaApi {
                     awayLogo = o.str("away_logo"),
                     kickoff = ko,
                     status = o.str("status") ?: "scheduled",
+                    minute = o.str("minute"),
                     homeScore = o.int("home_score"),
                     awayScore = o.int("away_score"),
                     channels = chans,
                 )
             )
+        }
+        out
+    }
+
+    /** Klasemen satu liga (grup bila ada, mis. fase grup). */
+    suspend fun standings(league: String): List<StandingGroup> = withContext(Dispatchers.IO) {
+        val root = JSONObject(Http.get("$base/standings?league=$league"))
+        val ga = root.getJSONArray("groups")
+        val out = ArrayList<StandingGroup>()
+        for (i in 0 until ga.length()) {
+            val g = ga.getJSONObject(i)
+            val ra = g.getJSONArray("rows")
+            val rows = ArrayList<StandingRow>()
+            for (j in 0 until ra.length()) {
+                val r = ra.getJSONObject(j)
+                rows.add(
+                    StandingRow(
+                        rank = r.optInt("rank", j + 1),
+                        team = r.optString("team"),
+                        logo = r.str("logo"),
+                        played = r.optInt("played"),
+                        won = r.optInt("won"),
+                        draw = r.optInt("draw"),
+                        lost = r.optInt("lost"),
+                        gd = r.optInt("gd"),
+                        points = r.optInt("points"),
+                        note = r.str("note"),
+                    )
+                )
+            }
+            out.add(StandingGroup(g.str("name"), rows))
         }
         out
     }

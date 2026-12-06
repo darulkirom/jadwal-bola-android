@@ -18,6 +18,14 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
+data class StandingsUi(
+    val league: String,
+    val name: String,
+    val loading: Boolean = true,
+    val error: String? = null,
+    val groups: List<StandingGroup> = emptyList(),
+)
+
 data class UiState(
     val date: LocalDate = LocalDate.now(),
     val loading: Boolean = false,
@@ -29,6 +37,7 @@ data class UiState(
     val reminders: Set<String> = emptySet(),
     val update: UpdateInfo? = null,
     val updating: Boolean = false,
+    val standings: StandingsUi? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -67,6 +76,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setQuery(q: String) = _state.update { it.copy(query = q) }
 
     fun refresh() = load()
+
+    // ------------------------------------------------------------ Klasemen
+
+    fun openStandings(code: String, name: String) {
+        _state.update { it.copy(standings = StandingsUi(code, name)) }
+        viewModelScope.launch {
+            try {
+                val g = BolaApi.standings(code)
+                _state.update { st ->
+                    val cur = st.standings
+                    if (cur != null && cur.league == code) st.copy(standings = cur.copy(loading = false, groups = g)) else st
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { st ->
+                    val cur = st.standings
+                    if (cur != null && cur.league == code) {
+                        st.copy(standings = cur.copy(loading = false, error = "Klasemen belum tersedia untuk liga ini"))
+                    } else st
+                }
+            }
+        }
+    }
+
+    fun closeStandings() = _state.update { it.copy(standings = null) }
 
     // ------------------------------------------------------------ Favorit & pengingat
 
