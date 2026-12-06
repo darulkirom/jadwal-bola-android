@@ -169,6 +169,7 @@ private class Actions(
     val reminders: Set<String>,
     val onStar: (String) -> Unit,
     val onBell: (Match) -> Unit,
+    val onStandings: (String, String) -> Unit,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -206,6 +207,7 @@ fun App(vm: MainViewModel) {
                 Toast.LENGTH_SHORT,
             ).show()
         },
+        onStandings = { code, name -> vm.openStandings(code, name) },
     )
 
     val visible = remember(s.matches, s.league, s.query) {
@@ -289,7 +291,7 @@ fun App(vm: MainViewModel) {
             when {
                 s.error != null && s.matches.isEmpty() -> item {
                     StateMessage(
-                        emoji = "\uD83D\uDCE1",
+                        emoji = "📡",
                         title = "Gagal memuat jadwal",
                         sub = s.error,
                         actionLabel = "Coba lagi",
@@ -301,7 +303,7 @@ fun App(vm: MainViewModel) {
                 }
                 groups.isEmpty() && favMatches.isEmpty() -> item {
                     StateMessage(
-                        emoji = "\u26BD",
+                        emoji = "⚽",
                         title = "Tidak ada pertandingan",
                         sub = "Coba pilih tanggal lain atau ubah pencarian.",
                     )
@@ -320,13 +322,15 @@ fun App(vm: MainViewModel) {
                             MatchesCard(
                                 g, actions,
                                 Modifier.animateItemPlacement().padding(horizontal = 12.dp),
-                            ) { LeagueHeader(g.first(), g.size) }
+                            ) { LeagueHeader(g.first(), g.size) { actions.onStandings(g.first().league, g.first().leagueName) } }
                         }
                     }
                 }
             }
         }
     }
+
+    s.standings?.let { StandingsDialog(it) { vm.closeStandings() } }
 }
 
 // ---------------------------------------------------------------- Update banner
@@ -347,12 +351,12 @@ private fun UpdateBanner(
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Update tersedia \u2022 v${info.name}",
+                    "Update tersedia • v${info.name}",
                     color = cs.onPrimary,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "%.1f MB \u2022 dari GitHub Releases".format(info.size / 1_048_576.0),
+                    "%.1f MB • dari GitHub Releases".format(info.size / 1_048_576.0),
                     color = cs.onPrimary.copy(alpha = 0.85f),
                     fontSize = 12.sp,
                 )
@@ -366,7 +370,7 @@ private fun UpdateBanner(
                     disabledContainerColor = Color.White.copy(alpha = 0.6f),
                     disabledContentColor = Color(0xFF0E6B2C).copy(alpha = 0.7f),
                 ),
-            ) { Text(if (updating) "Mengunduh\u2026" else "Perbarui") }
+            ) { Text(if (updating) "Mengunduh…" else "Perbarui") }
         }
     }
 }
@@ -410,7 +414,7 @@ private fun Header(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "\u26BD Jadwal Bola",
+                    "⚽ Jadwal Bola",
                     color = Color.White,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -576,7 +580,7 @@ private fun FavHeader(count: Int) {
 }
 
 @Composable
-private fun LeagueHeader(m: Match, count: Int) {
+private fun LeagueHeader(m: Match, count: Int, onStandings: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
         Modifier
@@ -597,6 +601,17 @@ private fun LeagueHeader(m: Match, count: Int) {
             fontWeight = FontWeight.Bold,
             color = cs.onPrimaryContainer,
         )
+        Text(
+            "Klasemen",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.primary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onStandings)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+        Spacer(Modifier.width(6.dp))
         Text("$count laga", fontSize = 12.sp, color = cs.onPrimaryContainer.copy(alpha = 0.75f))
     }
 }
@@ -622,7 +637,7 @@ private fun MatchRow(m: Match, a: Actions) {
                     "live" -> Row(verticalAlignment = Alignment.CenterVertically) {
                         LiveDot()
                         Spacer(Modifier.width(5.dp))
-                        Text("LIVE", color = LiveRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(m.minute ?: "LIVE", color = LiveRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                     "finished" -> Text(
                         "FT", color = cs.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = 13.sp,
@@ -670,7 +685,7 @@ private fun MatchRow(m: Match, a: Actions) {
         }
         if (m.channels.isNotEmpty()) {
             Text(
-                "\uD83D\uDCFA  " + m.channels.joinToString(" \u2022 ") { it.name },
+                "📺  " + m.channels.joinToString(" • ") { it.name },
                 fontSize = 11.sp,
                 color = cs.onSurfaceVariant,
                 maxLines = 1,
